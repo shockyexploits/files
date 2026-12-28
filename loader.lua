@@ -1,6 +1,7 @@
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+-- Anti-AFK is loaded silently when the hub starts (no GUI or Utilities tab).
 task.spawn(function()
-   pcall(function()
+    pcall(function()
         loadstring(game:HttpGet("https://raw.githubusercontent.com/n9owns/Files/refs/heads/main/antiafk", true))()
     end)
 end)
@@ -13,6 +14,7 @@ local LocalPlayer = Players.LocalPlayer
 local CoreGui = game:GetService("CoreGui")
 local TweenService = game:GetService("TweenService")
 local MarketplaceService = game:GetService("MarketplaceService")
+local HttpService = game:GetService("HttpService")
 
 local Colors = {
     Orange = Color3.fromHex("#FF6B1A"),
@@ -69,17 +71,44 @@ local Window = WindUI:CreateWindow({
 -- Text colors are applied once after the UI has been created (no background scan).
 
 local coinAutofarmEnabled = false
+local coinAutofarmRequested = false -- mirrors the UI toggle; runtime may pause between rounds
 local autoEndRoundEnabled = false
 local collectedItems = {}
 local autofarmSpeed = 25
+local farmingMode = "Underground" -- Underground, Normal, Lay, or Safe TP
+
+local VALID_FARM_MODES = {
+    ["Underground"] = true, ["Normal"] = true, ["Lay"] = true, ["Safe TP"] = true,
+}
+local function GetFarmModeName()
+    if type(farmingMode) == "string" and VALID_FARM_MODES[farmingMode] then
+        return farmingMode
+    end
+    return "Underground"
+end
+
+-- SAFE TP SETTINGS (edit these values if needed)
+local lobbyPosition = CFrame.new(-367.40, 26.72, 421.84) -- Lobby return position (X, Y, Z)
+local safeTpDelay = 1 -- Seconds to wait at the lobby AND at each coin
 local coinsCollected = 0
+local coinsForRate = 0
+local coinRateStartTime = tick()
+local lastBagCount = 0
 local candyCollected = 0
 local maxCandyCapacity = 50
+
+-- Discord webhook reporting
+local webhookReportingEnabled = false
+local webhookUrl = ""
+local webhookIntervalMinutes = 5
+local webhookLastReport = tick()
+local webhookRequest = (syn and syn.request) or (http and http.request) or http_request or request
 
 local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
 local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
 local roundActive = false
 local isTeleporting = false
+local safeTpPausedAfterDeath = false
 local roundEnding = false
 local startPosition = nil
 local isResetting = false
@@ -348,26 +377,7 @@ local function FlingPlayers(playerNames)
     end
 end
 
-local function FlingMurderer()
-    local murderer = nil
-    for _, player in ipairs(Players:GetPlayers()) do
-        if player ~= LocalPlayer and player.Character then
-            if player.Character:FindFirstChild("Knife") then murderer = player break
-            else
-                local backpack = player:FindFirstChild("Backpack")
-                if backpack and backpack:FindFirstChild("Knife") then murderer = player break end
-            end
-        end
-    end
-    if murderer and murderer.Character then
-        WindUI:Notify({ Title = "Flinging Murderer", Content = "Flinging " .. murderer.Name .. "!", Icon = "zap", Duration = 3 })
-        FlingPlayers({murderer.Name})
-        WindUI:Notify({ Title = "Fling Complete", Content = "Murderer has been flung!", Icon = "check-circle", Duration = 2 })
-        return true
-    end
-    WindUI:Notify({ Title = "Fling Error", Content = "No murderer found!", Icon = "x-circle", Duration = 3 })
-    return false
-end
+
 
 local function GetCharacter() return LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait() end
 local function GetHumanoidRootPart() return GetCharacter():WaitForChild("HumanoidRootPart") end
@@ -462,9 +472,10 @@ end
 -- ============================================================
 
 -- ============================================================
--- FLUG-LOGIK (sanftes Fliegen statt Teleport)
+-- FLUG-LOGIK (sanftes Fliegen statt Teleport; stops on death in every mode)
 -- ============================================================
-local function FlyToPosition(targetPosition, speed)
+local IsLocalCharacterAlive -- forward declaration used by FlyToPosition
+local function FlyToPosition(targetPosition, speed, useProne)
     local char = LocalPlayer.Character
     if not char then return false end
     local root = char:FindFirstChild("HumanoidRootPart")
@@ -486,6 +497,11 @@ local function FlyToPosition(targetPosition, speed)
         elapsed = elapsed + dt
         local alpha = math.clamp(elapsed / duration, 0, 1)
 
+        if safeTpPausedAfterDeath or not roundActive or not IsLocalCharacterAlive() then
+            if flyConn then flyConn:Disconnect() end
+            return
+        end
+
         local charNow = LocalPlayer.Character
         if not charNow then
             if flyConn then flyConn:Disconnect() end
@@ -498,11 +514,15 @@ local function FlyToPosition(targetPosition, speed)
         end
 
         local newPos = startPos:Lerp(targetPosition, alpha)
-        rootNow.CFrame = CFrame.new(newPos) * CFrame.Angles(math.rad(90), 0, 0)
+        if useProne ~= false then
+            local proneCFrame = CFrame.new(newPos) * CFrame.Angles(math.rad(90), 0, 0)
+            rootNow.CFrame = proneCFrame
+            ProneTargetCFrame = proneCFrame
+        else
+            rootNow.CFrame = CFrame.new(newPos)
+        end
         rootNow.Velocity = Vector3.new(0, 0, 0)
         rootNow.RotVelocity = Vector3.new(0, 0, 0)
-
-        ProneTargetCFrame = CFrame.new(newPos) * CFrame.Angles(math.rad(90), 0, 0)
 
         if alpha >= 1 then
             if flyConn then flyConn:Disconnect() end
@@ -513,12 +533,39 @@ local function FlyToPosition(targetPosition, speed)
         task.wait()
         if not coinAutofarmEnabled then break end
         if not roundActive then break end
+        if safeTpPausedAfterDeath or not IsLocalCharacterAlive() then break end
     end
     if flyConn then flyConn:Disconnect() end
 
     return true
 end
 -- ============================================================
+
+IsLocalCharacterAlive = function()
+    local char = LocalPlayer.Character
+    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+    return humanoid ~= nil and humanoid.Health > 0 and humanoid:GetState() ~= Enum.HumanoidStateType.Dead
+end
+
+local function WatchCharacterDeath(char)
+    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        humanoid.Died:Connect(function()
+            -- Death ends this character's farming session immediately. Do not let
+            -- a delayed Safe TP/FlyToPosition step move the respawned character.
+            safeTpPausedAfterDeath = true
+            roundActive = false
+            coinAutofarmEnabled = false
+            isTeleporting = false
+            StopProneLock()
+            print("[AUTOFARM] Player died; movement and farming locked until RoundStart")
+        end)
+    end
+end
+
+if LocalPlayer.Character then
+    WatchCharacterDeath(LocalPlayer.Character)
+end
 
 local function FindNearestCoin()
     local root = GetHumanoidRootPart()
@@ -551,40 +598,135 @@ local RoundEndRemote = ReplicatedStorage:FindFirstChild("Remotes")
     and ReplicatedStorage.Remotes:FindFirstChild("Gameplay") 
     and ReplicatedStorage.Remotes.Gameplay:FindFirstChild("RoundEndFade")
 
+-- Round transition guard: some servers send the end/fade event slightly after
+-- the next round has already begun. A version token prevents that late event
+-- from leaving the autofarm stuck in the inactive state.
+local roundStateVersion = 0
+
 if RoundStartRemote then
     RoundStartRemote.OnClientEvent:Connect(function()
-        roundActive = true
-        startPosition = GetHumanoidRootPart().CFrame
-        print("[DEBUG] Round started, farming enabled")
+        -- Ignore a round notification if the respawned character is still at lobby.
+        task.delay(0.75, function()
+            local root = GetHumanoidRootPart()
+            if not root or not IsLocalCharacterAlive() then return end
+
+            local stillAtLobby = lobbyPosition
+                and (root.Position - lobbyPosition.Position).Magnitude < 80
+            if safeTpPausedAfterDeath and stillAtLobby then
+                print("[AUTOFARM] Ignored RoundStart while respawned at lobby")
+                return
+            end
+
+            roundStateVersion = roundStateVersion + 1
+            roundActive = true
+            safeTpPausedAfterDeath = false
+            candyCollected = 0
+            lastBagCount = 0
+            collectedItems = {}
+            isTeleporting = false
+            roundEnding = false
+            startPosition = root.CFrame
+
+            if coinAutofarmRequested then
+                coinAutofarmEnabled = true
+                print("[DEBUG] New playable round started; requested autofarm resumed")
+            else
+                print("[DEBUG] New playable round started")
+            end
+        end)
     end)
 end
 
 if RoundEndRemote then
     RoundEndRemote.OnClientEvent:Connect(function()
-        roundActive = false
-        print("[DEBUG] Round ended, farming disabled")
+        local endVersion = roundStateVersion
+        task.delay(2, function()
+            -- Ignore a stale round-end event if a newer round has started.
+            if roundStateVersion == endVersion then
+                roundActive = false
+                print("[DEBUG] Round ended, farming paused")
+            end
+        end)
     end)
 end
 
 task.spawn(function()
     while true do
-        if coinAutofarmEnabled and roundActive and not isTeleporting then
+        if coinAutofarmEnabled and roundActive and not isTeleporting
+            and IsLocalCharacterAlive() and not safeTpPausedAfterDeath then
             local root = GetHumanoidRootPart()
             local targetItem = nil
             local distance = math.huge
 
-            if not ProneLockConnection then
-                SetProneState(true)
-            end
             targetItem, distance = FindNearestCoin()
 
             if targetItem then
-                local targetPos = targetItem.Position
-                UpdateProneTarget(targetItem.CFrame)
-                FlyToPosition(targetPos, autofarmSpeed)
-                print("[DEBUG] Flew to item at distance:", distance)
-                coinsCollected = coinsCollected + 1
-                print("[DEBUG] Collected item, total collected:", coinsCollected)
+                local coinPosition = targetItem.Position
+
+                if farmingMode == "Safe TP" then
+                    -- Briefly teleport from the saved lobby position to a coin, then return.
+                    if ProneLockConnection then SetProneState(false) end
+                    local rootNow = GetHumanoidRootPart()
+                    if rootNow and lobbyPosition and targetItem.Parent and roundActive
+                        and coinAutofarmEnabled and not safeTpPausedAfterDeath and IsLocalCharacterAlive() then
+                        isTeleporting = true
+                        rootNow.CFrame = lobbyPosition
+                        rootNow.Velocity = Vector3.zero
+                        rootNow.RotVelocity = Vector3.zero
+                        task.wait(safeTpDelay) -- wait at the lobby before going to the coin
+
+                        -- If the player died while the round continued, never send the
+                        -- character back out to the map. Keep the Safe TP cycle paused.
+                        if IsLocalCharacterAlive() and not safeTpPausedAfterDeath and coinAutofarmEnabled and roundActive then
+                            rootNow = GetHumanoidRootPart()
+                            if rootNow and targetItem.Parent and coinAutofarmEnabled and roundActive and not safeTpPausedAfterDeath then
+                                rootNow.CFrame = CFrame.new(coinPosition + Vector3.new(0, 1.5, 0))
+                                rootNow.Velocity = Vector3.zero
+                                rootNow.RotVelocity = Vector3.zero
+                                task.wait(safeTpDelay) -- wait at the coin so collection can register
+                            end
+                        end
+
+                        rootNow = GetHumanoidRootPart()
+                        if IsLocalCharacterAlive() and not safeTpPausedAfterDeath and roundActive and rootNow and lobbyPosition then
+                            rootNow.CFrame = lobbyPosition
+                            rootNow.Velocity = Vector3.zero
+                            rootNow.RotVelocity = Vector3.zero
+                        end
+                        isTeleporting = false
+                    elseif not lobbyPosition then
+                        print("[Safe TP] Lobby position not captured yet; wait until you are in the lobby")
+                    end
+
+                elseif farmingMode == "Normal" then
+                    -- Stay upright and fly directly to the coin on the map.
+                    if ProneLockConnection then SetProneState(false) end
+                    FlyToPosition(coinPosition, autofarmSpeed, false)
+                    print("[DEBUG] Normal upright coin approach; distance:", distance)
+
+                elseif farmingMode == "Lay" then
+                    -- Original script behavior: lie down and move directly to the coin.
+                    if not ProneLockConnection then SetProneState(true) end
+                    UpdateProneTarget(CFrame.new(coinPosition))
+                    FlyToPosition(coinPosition, autofarmSpeed, true)
+                    print("[DEBUG] Lay mode coin approach; distance:", distance)
+
+                else -- Underground (current default behavior)
+                    if not ProneLockConnection then SetProneState(true) end
+                    local undergroundPosition = coinPosition - Vector3.new(0, 6, 0)
+                    UpdateProneTarget(CFrame.new(undergroundPosition))
+                    FlyToPosition(undergroundPosition, autofarmSpeed, true)
+
+                    if targetItem.Parent and coinAutofarmEnabled and roundActive and not isTeleporting then
+                        local contactPosition = coinPosition + Vector3.new(0, 0.5, 0)
+                        FlyToPosition(contactPosition, math.max(autofarmSpeed, 18), true)
+                        task.wait(0.15)
+                        if coinAutofarmEnabled and roundActive and not isTeleporting then
+                            FlyToPosition(undergroundPosition, math.max(autofarmSpeed, 18), true)
+                        end
+                    end
+                    print("[DEBUG] Underground approach and upward coin pass; distance:", distance)
+                end
             else
                 print("[DEBUG] No valid items found to collect")
             end
@@ -597,7 +739,49 @@ task.spawn(function()
     end
 end)
 
+-- Watchdog: recover the runtime worker after round transitions or transient pauses.
+-- The UI intent remains true even if the worker is temporarily paused internally.
+task.spawn(function()
+    while true do
+        task.wait(3)
+        if coinAutofarmRequested and not isTeleporting and not roundEnding and candyCollected < maxCandyCapacity
+            and IsLocalCharacterAlive() and not safeTpPausedAfterDeath then
+            local hasLiveCoins = false
+            for _, obj in ipairs(workspace:GetChildren()) do
+                local container = obj:FindFirstChild("CoinContainer")
+                if container then
+                    for _, coin in ipairs(container:GetChildren()) do
+                        if coin:IsA("BasePart") and coin:FindFirstChild("TouchInterest") then
+                            hasLiveCoins = true
+                            break
+                        end
+                    end
+                end
+                if hasLiveCoins then break end
+            end
+
+            if hasLiveCoins and roundActive then
+                -- Coins alone do NOT prove that this player is an active round
+                -- participant. On a mid-round join, spectators can see the map's
+                -- coins from the lobby. Only RoundStartRemote may set roundActive.
+                if not coinAutofarmEnabled then
+                    coinAutofarmEnabled = true
+                    print("[WATCHDOG] Live round confirmed; autofarm worker re-enabled")
+                end
+            end
+        end
+    end
+end)
+
 LocalPlayer.CharacterAdded:Connect(function(char)
+    -- Lock every respawn until a verified RoundStart away from the lobby.
+    safeTpPausedAfterDeath = true
+    roundActive = false
+    coinAutofarmEnabled = false
+    isTeleporting = false
+    StopProneLock()
+
+    WatchCharacterDeath(char)
     character = char
     humanoidRootPart = char:WaitForChild("HumanoidRootPart")
     collectedItems = {}
@@ -615,8 +799,16 @@ local AutoResetCharacter
 if CoinCollectedRemote then
     CoinCollectedRemote.OnClientEvent:Connect(function(coinType, amount, _, _)
         if typeof(amount) == "number" then
+            -- CoinCollected supplies the current MM2 bag count. Count only positive
+            -- increases so resets between rounds do not affect the session rate.
+            local bagIncrease = math.max(0, amount - lastBagCount)
+            if bagIncrease > 0 then
+                coinsCollected = coinsCollected + bagIncrease
+                coinsForRate = coinsForRate + bagIncrease
+            end
+            lastBagCount = amount
             candyCollected = amount -- MM2 bag count supplied by CoinCollected.
-            print("[DEBUG] Bag count update:", candyCollected)
+            print("[DEBUG] Bag count update:", candyCollected, "Session coins:", coinsCollected)
             if candyCollected >= maxCandyCapacity then
                 print("[DEBUG] Bag is full! (" .. candyCollected .. "/" .. maxCandyCapacity .. ")")
                 WindUI:Notify({ Title = "Bag Full!", Content = "Bag is full (" .. candyCollected .. "/" .. maxCandyCapacity .. ")", Icon = "package", Duration = 3 })
@@ -640,22 +832,6 @@ if CoinCollectedRemote then
                     print("[DEBUG] Farming state reset")
                 end
             end
-        end
-    end)
-end
-
-if RoundStartRemote then
-    RoundStartRemote.OnClientEvent:Connect(function()
-        candyCollected = 0
-        collectedItems = {}
-        isTeleporting = false
-        roundEnding = false
-        roundActive = true
-        startPosition = GetHumanoidRootPart().CFrame
-        print("[DEBUG] Round started, farming enabled")
-        if coinAutofarmEnabled then
-            coinAutofarmEnabled = true
-            WindUI:Notify({ Title = "Round Started!", Content = "Coin autofarm resumed automatically", Icon = "play-circle", Duration = 2 })
         end
     end)
 end
@@ -1045,17 +1221,151 @@ ESPTab:Toggle({
 
 local AutoFarmTab = Window:Tab({ Title = CreateGradientText("Auto Farm", Colors.Pumpkin, Colors.DarkOrange), Icon = "trending-up" })
 AutoFarmTab:Section({ Title = "Coin Collection", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
+
+local coinCounterParagraph = AutoFarmTab:Paragraph({
+    Title = "Session Coin Counter",
+    Desc = "Collected: 0 coins | Estimated: 0 coins/h",
+})
+
+local function UpdateCoinCounter()
+    local elapsed = math.max(tick() - coinRateStartTime, 1)
+    local coinsPerHour = math.floor((coinsForRate / elapsed) * 3600)
+    local description = string.format(
+        "Collected: %d coins | Estimated: %d coins/h",
+        coinsCollected,
+        coinsPerHour
+    )
+
+    pcall(function()
+        coinCounterParagraph:SetDesc(description)
+    end)
+end
+
+task.spawn(function()
+    while true do
+        UpdateCoinCounter()
+        task.wait(1)
+    end
+end)
+
+-- Send a compact Discord embed with session statistics. The webhook URL is
+-- supplied locally by the user and is never printed to the console.
+local function SendCoinWebhookReport(isTest)
+    if not isTest and not webhookReportingEnabled then return end
+    if type(webhookUrl) ~= "string" or not webhookUrl:match("^https://") then
+        WindUI:Notify({ Title = "Webhook", Content = "Please enter a valid HTTPS Discord webhook URL.", Icon = "alert-triangle", Duration = 4 })
+        return false
+    end
+    if type(webhookRequest) ~= "function" then
+        WindUI:Notify({ Title = "Webhook", Content = "Your executor does not expose an HTTP request function.", Icon = "x-circle", Duration = 5 })
+        return false
+    end
+
+    local elapsed = math.max(tick() - coinRateStartTime, 1)
+    local coinsPerHour = math.floor((coinsForRate / elapsed) * 3600)
+    local runtimeMinutes = math.floor(elapsed / 60)
+    local runtimeSeconds = math.floor(elapsed % 60)
+    local runtimeText = string.format("%dm %02ds", runtimeMinutes, runtimeSeconds)
+    local checkpointText = tostring(webhookIntervalMinutes) .. " min checkpoint"
+    local statusText = coinAutofarmEnabled and "Still farming" or "Autofarm paused / stopped"
+    local payload = {
+        username = "ShockyHub",
+        embeds = {{
+            author = { name = "ShockyHub • MM2" },
+            title = isTest and "🧪 Webhook test" or "⏱️ Farm checkpoint",
+            description = isTest
+                and "ShockyHub webhook connection is working."
+                or (statusText .. " — " .. checkpointText .. "."),
+            color = 16753920,
+            fields = {
+                { name = "👤 Player", value = tostring(LocalPlayer.Name), inline = false },
+                { name = "🪙 Coins", value = tostring(coinsCollected), inline = true },
+                { name = "📈 Coins / hour", value = tostring(coinsPerHour), inline = true },
+                { name = "🎮 Farm mode", value = GetFarmModeName(), inline = true },
+                { name = "⏳ Runtime", value = runtimeText, inline = true },
+            },
+            footer = { text = "ShockyHub • MM2 • " .. checkpointText },
+            timestamp = DateTime.now():ToIsoDate(),
+        }}
+    }
+
+    local ok, response = pcall(function()
+        return webhookRequest({
+            Url = webhookUrl,
+            Method = "POST",
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = HttpService:JSONEncode(payload),
+        })
+    end)
+    if not ok then
+        warn("[Webhook] Report failed:", response)
+        return false
+    end
+    return true
+end
+
+local function SendWebhookTest()
+    if type(webhookUrl) ~= "string" or not webhookUrl:match("^https://") then
+        WindUI:Notify({ Title = "Webhook", Content = "Enter a valid HTTPS Discord webhook URL first.", Icon = "alert-triangle", Duration = 4 })
+        return
+    end
+    if type(webhookRequest) ~= "function" then
+        WindUI:Notify({ Title = "Webhook", Content = "Your executor does not expose an HTTP request function.", Icon = "x-circle", Duration = 5 })
+        return
+    end
+    if SendCoinWebhookReport(true) then
+        WindUI:Notify({ Title = "Webhook", Content = "Test message sent to Discord!", Icon = "check-circle", Duration = 4 })
+    else
+        WindUI:Notify({ Title = "Webhook", Content = "Test message failed. Check the URL and executor output.", Icon = "x-circle", Duration = 5 })
+    end
+end
+
+task.spawn(function()
+    while true do
+        task.wait(1)
+        if webhookReportingEnabled and tick() - webhookLastReport >= webhookIntervalMinutes * 60 then
+            webhookLastReport = tick()
+            SendCoinWebhookReport()
+        end
+    end
+end)
+
 AutoFarmTab:Toggle({
     Flag = "CoinAutofarm", Title = "Coin Autofarm", Desc = "Automatically collect coins from the map", Default = false,
     Callback = function(value)
+        coinAutofarmRequested = value
         coinAutofarmEnabled = value
         if value then
             collectedItems = {}
-            coinsCollected = 0
             WindUI:Notify({ Title = "Coin Autofarm", Content = "Coin farming started!", Icon = "dollar-sign", Duration = 3 })
         else
             WindUI:Notify({ Title = "Coin Autofarm", Content = "Coin farming stopped", Icon = "x-circle", Duration = 3 })
         end
+    end,
+})
+AutoFarmTab:Space()
+AutoFarmTab:Dropdown({
+    Flag = "FarmingMode", Title = "Farming Mode", Desc = "Safe TP returns to your fixed lobby position after each coin",
+    Values = {
+        { Title = "Underground", Icon = "arrow-down" },
+        { Title = "Normal", Icon = "user" },
+        { Title = "Lay", Icon = "move-down" },
+        { Title = "Safe TP", Icon = "repeat" },
+    },
+    Value = "Underground",
+    Callback = function(selected)
+        local selectedMode = type(selected) == "table" and selected.Title or selected
+        if type(selectedMode) == "string" and VALID_FARM_MODES[selectedMode] then
+            farmingMode = selectedMode
+        else
+            farmingMode = "Underground"
+        end
+        if (farmingMode == "Normal" or farmingMode == "Safe TP") and ProneLockConnection then
+            SetProneState(false)
+        elseif farmingMode ~= "Normal" and farmingMode ~= "Safe TP" and coinAutofarmEnabled and roundActive and not ProneLockConnection then
+            SetProneState(true)
+        end
+        WindUI:Notify({ Title = "Farming Mode", Content = "Mode set to " .. farmingMode, Icon = "settings", Duration = 2 })
     end,
 })
 AutoFarmTab:Space()
@@ -1077,6 +1387,41 @@ AutoFarmTab:Slider({
     Callback = function(value) autofarmSpeed = value end,
 })
 AutoFarmTab:Space()
+AutoFarmTab:Section({ Title = "Webhook Reporting", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
+AutoFarmTab:Input({
+    Flag = "CoinWebhookURL", Title = "Discord Webhook URL", Desc = "Paste your Discord webhook URL (keep it private)",
+    Placeholder = "https://discord.com/api/webhooks/...",
+    Callback = function(value) webhookUrl = tostring(value or "") end,
+})
+AutoFarmTab:Space()
+AutoFarmTab:Button({
+    Title = "Test Webhook", Icon = "send", Justify = "Center",
+    Callback = function() SendWebhookTest() end,
+})
+AutoFarmTab:Space()
+AutoFarmTab:Toggle({
+    Flag = "CoinWebhookReporting", Title = "Enable Webhook Reports", Desc = "Send coin statistics automatically", Default = false,
+    Callback = function(value)
+        if value and (webhookUrl == "" or not webhookUrl:match("^https://")) then
+            webhookReportingEnabled = false
+            WindUI:Notify({ Title = "Webhook", Content = "Enter your Discord webhook URL first.", Icon = "alert-triangle", Duration = 4 })
+            return
+        end
+        webhookReportingEnabled = value
+        webhookLastReport = tick()
+        WindUI:Notify({ Title = "Webhook", Content = value and ("Reports enabled; first report in " .. webhookIntervalMinutes .. " min.") or "Reports disabled.", Icon = value and "check-circle" or "x-circle", Duration = 3 })
+    end,
+})
+AutoFarmTab:Space()
+AutoFarmTab:Slider({
+    Flag = "CoinWebhookInterval", Title = "Report Interval (Minutes)", Desc = "Send a report every 1–60 minutes", Step = 1,
+    Value = { Min = 1, Max = 60, Default = 5 },
+    Callback = function(value)
+        webhookIntervalMinutes = math.clamp(math.floor(tonumber(value) or 5), 1, 60)
+        webhookLastReport = tick()
+    end,
+})
+AutoFarmTab:Space()
 AutoFarmTab:Section({ Title = "⚠️ Recommended: 25, higher will probably get you kicked", TextSize = 14, TextTransparency = 0.3, FontWeight = Enum.FontWeight.Medium })
 AutoFarmTab:Space()
 AutoFarmTab:Button({
@@ -1085,15 +1430,10 @@ AutoFarmTab:Button({
         coinsCollected = 0
         collectedItems = {}
         candyCollected = 0
+        UpdateCoinCounter()
         WindUI:Notify({ Title = "Counter Reset", Content = "Collection counter reset!", Icon = "check-circle", Duration = 3 })
     end,
 })
-AutoFarmTab:Space()
-AutoFarmTab:Button({
-    Title = "Fling Murderer", Icon = "zap", Color = Colors.Blood, Justify = "Center",
-    Callback = function() FlingMurderer() end,
-})
-
 local CharacterTab = Window:Tab({ Title = "Character", Icon = "user" })
 CharacterTab:Section({ Title = "Movement Settings", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
 CharacterTab:Slider({
@@ -1350,38 +1690,6 @@ TradeScamTab:Button({
             return
         end
         ActivateTradeScam()
-    end,
-})
-
-local UtilitiesTab = Window:Tab({ Title = "Utilities", Icon = "wrench" })
-UtilitiesTab:Section({ Title = "Server Utilities", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-UtilitiesTab:Button({
-    Title = "Enable Anti-AFK", Icon = "moon", Color = Colors.Midnight, Justify = "Center",
-    Callback = function()
-        if pcall(function()
-            loadstring(game:HttpGet("https://raw.githubusercontent.com/hassanxzayn-lua/Anti-afk/main/antiafkbyhassanxzyn"))()
-        end) then
-            WindUI:Notify({ Title = "Anti-AFK", Content = "Anti-AFK enabled!", Icon = "check-circle", Duration = 3 })
-        else
-            WindUI:Notify({ Title = "Anti-AFK Error", Content = "Failed to load Anti-AFK!", Icon = "x-circle", Duration = 5 })
-        end
-    end,
-})
-UtilitiesTab:Space()
-UtilitiesTab:Button({
-    Title = "Server Lagger", Icon = "zap", Color = Colors.Blood, Justify = "Center",
-    Callback = function()
-        WindUI:Notify({ Title = "Server Lagger", Content = "Lagging server... Risk of disconnect!", Icon = "alert-triangle", Duration = 5 })
-        pcall(function()
-            local GetSyncData = ReplicatedStorage.GetSyncData
-            local InvokeServer = GetSyncData.InvokeServer
-            local counter = 0
-            while true do
-                for i = 1, 1 do task.spawn(InvokeServer, GetSyncData) end
-                counter = counter + 1
-                if counter == 3 then counter = 0 wait(0) end
-            end
-        end)
     end,
 })
 
