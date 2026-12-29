@@ -1,4 +1,3 @@
--- ShockyHub / ShockyFarm startup notice. The script waits for Continue before loading anything else.
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
