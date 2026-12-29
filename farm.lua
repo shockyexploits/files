@@ -1,64 +1,7 @@
-local Players = game:GetService("Players")
-local LocalPlayer = Players.LocalPlayer
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
-local startupGui = Instance.new("ScreenGui")
-startupGui.Name = "ShockyStartupNotice"
-startupGui.ResetOnSpawn = false
-startupGui.IgnoreGuiInset = true
-startupGui.Parent = PlayerGui
-
-local panel = Instance.new("Frame")
-panel.Name = "NoticePanel"
-panel.Size = UDim2.fromOffset(430, 230)
-panel.Position = UDim2.new(0.5, -215, 0.5, -115)
-panel.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
-panel.BorderSizePixel = 0
-panel.Parent = startupGui
-local panelCorner = Instance.new("UICorner")
-panelCorner.CornerRadius = UDim.new(0, 12)
-panelCorner.Parent = panel
-
-local sender = Instance.new("TextLabel")
-sender.BackgroundTransparency = 1
-sender.Position = UDim2.fromOffset(20, 14)
-sender.Size = UDim2.new(1, -40, 0, 32)
-sender.Font = Enum.Font.GothamBold
-sender.Text = "ShockyHub"
-sender.TextColor3 = Color3.fromRGB(255, 115, 40)
-sender.TextSize = 22
-sender.TextXAlignment = Enum.TextXAlignment.Left
-sender.Parent = panel
-
-local message = Instance.new("TextLabel")
-message.BackgroundTransparency = 1
-message.Position = UDim2.fromOffset(20, 58)
-message.Size = UDim2.new(1, -40, 0, 105)
-message.Font = Enum.Font.Gotham
-message.Text = "This script is made for main accounts and might kick you on an alt due to Roblox's restrictions. Don't worry it won't ban you on your main, it's banproof!"
-message.TextColor3 = Color3.fromRGB(235, 235, 240)
-message.TextSize = 15
-message.TextWrapped = true
-message.TextXAlignment = Enum.TextXAlignment.Left
-message.TextYAlignment = Enum.TextYAlignment.Top
-message.Parent = panel
-
-local continueButton = Instance.new("TextButton")
-continueButton.Name = "Continue"
-continueButton.Size = UDim2.new(1, -40, 0, 42)
-continueButton.Position = UDim2.new(0, 20, 1, -58)
-continueButton.BackgroundColor3 = Color3.fromRGB(255, 105, 35)
-continueButton.Text = "Continue"
-continueButton.TextColor3 = Color3.new(1, 1, 1)
-continueButton.Font = Enum.Font.GothamBold
-continueButton.TextSize = 16
-continueButton.Parent = panel
-local buttonCorner = Instance.new("UICorner")
-buttonCorner.CornerRadius = UDim.new(0, 8)
-buttonCorner.Parent = continueButton
-continueButton.Activated:Wait()
-startupGui:Destroy()
-
+-- Load WindUI directly; startup warning/Continue prompt removed.
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+local scriptStartTime = os.clock()
+
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -89,6 +32,9 @@ local function SetAntiAfkForAutofarm(enabled)
         end
         for _, container in ipairs(watchedContainers) do
             table.insert(antiAfkWatchConnections, container.DescendantAdded:Connect(trackGui))
+            for _, instance in ipairs(container:GetDescendants()) do
+                -- Existing GUIs are not ours; only newly-created ones are tracked.
+            end
         end
 
         capturingAntiAfkGui = true
@@ -112,6 +58,7 @@ local function SetAntiAfkForAutofarm(enabled)
         table.clear(antiAfkGuiObjects)
     end
 end
+
 local CoreGui = game:GetService("CoreGui")
 local TweenService = game:GetService("TweenService")
 local MarketplaceService = game:GetService("MarketplaceService")
@@ -144,12 +91,12 @@ local function CreateGradientText(text, color1, color2)
 end
 
 local Window = WindUI:CreateWindow({
-    Title = CreateGradientText("Shocky Hub | Murder Mystery 2", Colors.Red, Colors.Green),
+    Title = CreateGradientText("Shocky Autofarm | Murder Mystery 2", Colors.Red, Colors.Green),
     Author = "by shocky ",
-    Folder = "Shocky Hub",
+    Folder = "Shocky Autofarm",
     Icon = "skull",
     NewElements = true,
-    Size = UDim2.new(0, 580, 0, 480),
+    Size = UDim2.new(0, 820, 0, 500), -- Landscape layout
     Transparent = true,
     BackgroundTransparency = 0.5,
     Theme = "Dark",
@@ -157,7 +104,7 @@ local Window = WindUI:CreateWindow({
     HideSearchBar = false,
     ScrollBarEnabled = true,
     OpenButton = {
-        Title = "Open Shocky Hub",
+        Title = "Open Shocky Autofarm",
         CornerRadius = UDim.new(0.5, 0),
         StrokeThickness = 2,
         Enabled = true,
@@ -173,7 +120,9 @@ local Window = WindUI:CreateWindow({
 
 local coinAutofarmEnabled = false
 local coinAutofarmRequested = false -- mirrors the UI toggle; runtime may pause between rounds
-local autoEndRoundEnabled = false
+local autoRespawnEnabled = false
+local lobbyAfterRoundEnabled = false -- standalone: return to lobby after every round, without other actions
+local autoShootMurdererEnabled = false
 local collectedItems = {}
 local autofarmSpeed = 25
 local farmingMode = "Underground" -- Underground, Normal, Lay, or Safe TP
@@ -189,11 +138,13 @@ local function GetFarmModeName()
 end
 
 -- SAFE TP SETTINGS (edit these values if needed)
-local lobbyPosition = CFrame.new(-367.40, 26.72, 421.84) -- Lobby return position (X, Y, Z)
-local safeTpDelay = 0.5 -- Seconds to wait at the lobby AND at each coin
+local lobbyPosition = CFrame.new(-367.05, 113.85, 419.91) -- Lobby return position (X, Y, Z)
+local safeTpDelay = 1 -- Seconds to wait at the lobby AND at each coin
 local coinsCollected = 0
 local coinsForRate = 0
 local coinRateStartTime = tick()
+local lastCoinCollectedAt = tick()
+local disconnectWarningSent = false
 local lastBagCount = 0
 local candyCollected = 0
 local maxCandyCapacity = 50
@@ -214,6 +165,9 @@ local roundEnding = false
 local startPosition = nil
 local isResetting = false
 local bagFull = false
+
+-- Do not move the character to the lobby on script startup; the lobby hold
+-- only becomes active when the autofarm toggle is enabled.
 
 local PREMIUM_GAMEPASS_ID = 818078531
 local function CheckGamepass()
@@ -704,6 +658,25 @@ local RoundEndRemote = ReplicatedStorage:FindFirstChild("Remotes")
 -- from leaving the autofarm stuck in the inactive state.
 local roundStateVersion = 0
 
+-- Lobby idle: hold the character at the fixed lobby point, motionless, between rounds.
+task.spawn(function()
+    while true do
+        -- Keep the character at the configured lobby position whenever the
+        -- autofarm is requested and no playable round is active. This also
+        -- applies after death/respawn; safeTpPausedAfterDeath only pauses map
+        -- farming and must not disable the lobby hold.
+        if coinAutofarmRequested and not roundActive and not isTeleporting then
+            local root = GetHumanoidRootPart()
+            if root and lobbyPosition and root.Parent then
+                root.CFrame = lobbyPosition
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+            end
+        end
+        task.wait(0.1)
+    end
+end)
+
 if RoundStartRemote then
     RoundStartRemote.OnClientEvent:Connect(function()
         -- Ignore a round notification if the respawned character is still at lobby.
@@ -711,26 +684,58 @@ if RoundStartRemote then
             local root = GetHumanoidRootPart()
             if not root or not IsLocalCharacterAlive() then return end
 
-            local stillAtLobby = lobbyPosition
-                and (root.Position - lobbyPosition.Position).Magnitude < 80
-            if safeTpPausedAfterDeath and stillAtLobby then
-                print("[AUTOFARM] Ignored RoundStart while respawned at lobby")
-                return
-            end
+            -- RoundStartRemote is authoritative. A respawned player normally
+            -- remains at the lobby spawn until this handler sends the farm
+            -- toward the first coin, so never reject the event for that reason.
 
             roundStateVersion = roundStateVersion + 1
             roundActive = true
             safeTpPausedAfterDeath = false
             candyCollected = 0
             lastBagCount = 0
+            bagFull = false
             collectedItems = {}
             isTeleporting = false
             roundEnding = false
             startPosition = root.CFrame
+            if farmingMode == "Safe TP" and lobbyPosition then
+                root.CFrame = lobbyPosition
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+            end
 
             if coinAutofarmRequested then
                 coinAutofarmEnabled = true
                 print("[DEBUG] New playable round started; requested autofarm resumed")
+
+                -- Fly modes: jump directly to the first detected coin, then let
+                -- the normal flight worker continue flying between the remaining coins.
+                if farmingMode ~= "Safe TP" then
+                    task.spawn(function()
+                        isTeleporting = true
+                        local firstCoin = nil
+                        for attempt = 1, 40 do
+                            if not roundActive or not coinAutofarmEnabled
+                                or safeTpPausedAfterDeath or not IsLocalCharacterAlive() then
+                                break
+                            end
+                            firstCoin = FindNearestCoin()
+                            if firstCoin and firstCoin.Parent then break end
+                            task.wait(0.15)
+                        end
+
+                        local currentRoot = GetHumanoidRootPart()
+                        if firstCoin and firstCoin.Parent and currentRoot
+                            and roundActive and coinAutofarmEnabled
+                            and not safeTpPausedAfterDeath and IsLocalCharacterAlive() then
+                            currentRoot.CFrame = CFrame.new(firstCoin.Position + Vector3.new(0, 1.5, 0))
+                            currentRoot.AssemblyLinearVelocity = Vector3.zero
+                            currentRoot.AssemblyAngularVelocity = Vector3.zero
+                            task.wait(0.25) -- give the coin touch/collection a moment to register
+                        end
+                        isTeleporting = false
+                    end)
+                end
             else
                 print("[DEBUG] New playable round started")
             end
@@ -745,7 +750,26 @@ if RoundEndRemote then
             -- Ignore a stale round-end event if a newer round has started.
             if roundStateVersion == endVersion then
                 roundActive = false
+                bagFull = false
                 print("[DEBUG] Round ended, farming paused")
+
+                -- Standalone Lobby After Round toggle: only return to lobby;
+                -- do not reset, grab a gun, or shoot. Wait briefly for respawn if needed.
+                if lobbyAfterRoundEnabled then
+                    task.spawn(function()
+                        for _ = 1, 100 do
+                            if not lobbyAfterRoundEnabled then return end
+                            local root = GetHumanoidRootPart()
+                            if root and IsLocalCharacterAlive() and lobbyPosition then
+                                root.CFrame = lobbyPosition
+                                root.AssemblyLinearVelocity = Vector3.zero
+                                root.AssemblyAngularVelocity = Vector3.zero
+                                return
+                            end
+                            task.wait(0.1)
+                        end
+                    end)
+                end
             end
         end)
     end)
@@ -763,6 +787,22 @@ task.spawn(function()
 
             if targetItem then
                 local coinPosition = targetItem.Position
+
+                -- If a flying mode gets more than 5,000 studs from the nearest
+                -- live coin, recover by teleporting to that coin, then resume flying.
+                if farmingMode ~= "Safe TP" and distance > 5000 then
+                    local recoveryRoot = GetHumanoidRootPart()
+                    if recoveryRoot and targetItem.Parent and roundActive
+                        and coinAutofarmEnabled and not safeTpPausedAfterDeath
+                        and IsLocalCharacterAlive() then
+                        isTeleporting = true
+                        recoveryRoot.CFrame = CFrame.new(coinPosition + Vector3.new(0, 1.5, 0))
+                        recoveryRoot.AssemblyLinearVelocity = Vector3.zero
+                        recoveryRoot.AssemblyAngularVelocity = Vector3.zero
+                        task.wait(0.25)
+                        isTeleporting = false
+                    end
+                end
 
                 if farmingMode == "Safe TP" then
                     -- Briefly teleport from the saved lobby position to a coin, then return.
@@ -806,13 +846,15 @@ task.spawn(function()
                     print("[DEBUG] Normal upright coin approach; distance:", distance)
 
                 elseif farmingMode == "Lay" then
-                    -- Original script behavior: lie down and move directly to the coin.
+                    -- Lay uses the stationary underground clipping position:
+                    -- stay 1.5 studs below the coin; never rise to collect it.
                     if not ProneLockConnection then SetProneState(true) end
-                    UpdateProneTarget(CFrame.new(coinPosition))
-                    FlyToPosition(coinPosition, autofarmSpeed, true)
-                    print("[DEBUG] Lay mode coin approach; distance:", distance)
+                    local layPosition = coinPosition - Vector3.new(0, 1.5, 0)
+                    UpdateProneTarget(CFrame.new(layPosition))
+                    FlyToPosition(layPosition, autofarmSpeed, true)
+                    print("[DEBUG] Lay mode low clip position; distance:", distance)
 
-                else -- Underground (current default behavior)
+                else -- Underground: previous approach + brief upward coin pass
                     if not ProneLockConnection then SetProneState(true) end
                     local undergroundPosition = coinPosition - Vector3.new(0, 6, 0)
                     UpdateProneTarget(CFrame.new(undergroundPosition))
@@ -906,31 +948,25 @@ if CoinCollectedRemote then
             if bagIncrease > 0 then
                 coinsCollected = coinsCollected + bagIncrease
                 coinsForRate = coinsForRate + bagIncrease
+                lastCoinCollectedAt = tick()
+                disconnectWarningSent = false
             end
             lastBagCount = amount
             candyCollected = amount -- MM2 bag count supplied by CoinCollected.
             print("[DEBUG] Bag count update:", candyCollected, "Session coins:", coinsCollected)
             if candyCollected >= maxCandyCapacity then
+                bagFull = true
                 print("[DEBUG] Bag is full! (" .. candyCollected .. "/" .. maxCandyCapacity .. ")")
                 WindUI:Notify({ Title = "Bag Full!", Content = "Bag is full (" .. candyCollected .. "/" .. maxCandyCapacity .. ")", Icon = "package", Duration = 3 })
                 coinAutofarmEnabled = false
                 print("[DEBUG] Stopped autofarm")
                 if ProneLockConnection then SetProneState(false) end
-                if autoEndRoundEnabled and not roundEnding then
-                    roundEnding = true
-                    isTeleporting = true
-                    local root = GetHumanoidRootPart()
-                    if startPosition then
-                        print("[DEBUG] Returning to start position...")
-                        FlyToPosition(startPosition.Position, autofarmSpeed)
-                    end
-                    task.wait(0.5)
-                    print("[DEBUG] Resetting character...")
-                    WindUI:Notify({ Title = "Auto Reset", Content = "Resetting character instantly!", Icon = "refresh-cw", Duration = 2 })
-                    AutoResetCharacter()
-                    roundEnding = false
-                    isTeleporting = false
-                    print("[DEBUG] Farming state reset")
+                if autoRespawnEnabled then
+                    -- Standalone respawn toggle: independent of role.
+                    GunSystem.AutoGrabEnabled = false
+                    task.spawn(function()
+                        if IsLocalCharacterAlive() then AutoResetCharacter() end
+                    end)
                 end
             end
         end
@@ -1049,20 +1085,26 @@ local function SpawnWeapon(weaponName)
     end
 end
 
-local GunSystem = { AutoGrabEnabled = false, NotifyGunDrop = true, GunDropCheckInterval = 1, ActiveGunDrops = {} }
+local GunSystem = { AutoGrabEnabled = false, AutoGrabLoopRunning = false, NotifyGunDrop = true, GunDropCheckInterval = 0.15, ActiveGunDrops = {} }
+
+local function HasGun()
+    local character = LocalPlayer.Character
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    return (character and character:FindFirstChild("Gun") ~= nil)
+        or (backpack and backpack:FindFirstChild("Gun") ~= nil)
+end
 local MAP_NAMES = {"ResearchFacility","Hospital3","MilBase","House2","Workplace","Mansion2","BioLab","Hotel","Factory","Bank2","PoliceStation"}
 
 local function FindGunDrops()
     GunSystem.ActiveGunDrops = {}
-    for _, mapName in ipairs(MAP_NAMES) do
-        local map = workspace:FindFirstChild(mapName)
-        if map then
-            local gunDrop = map:FindFirstChild("GunDrop")
-            if gunDrop then table.insert(GunSystem.ActiveGunDrops, gunDrop) end
+    local seen = {}
+    -- GunDrop can be nested differently between MM2 maps/round states.
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj.Name == "GunDrop" and obj:IsA("BasePart") and not seen[obj] then
+            seen[obj] = true
+            table.insert(GunSystem.ActiveGunDrops, obj)
         end
     end
-    local mainGunDrop = workspace:FindFirstChild("GunDrop")
-    if mainGunDrop then table.insert(GunSystem.ActiveGunDrops, mainGunDrop) end
 end
 
 local function GrabGun(specificGun)
@@ -1101,27 +1143,48 @@ local function GrabGun(specificGun)
 end
 
 local function AutoGrabGunLoop()
+    if GunSystem.AutoGrabLoopRunning then return end
+    GunSystem.AutoGrabLoopRunning = true
     while GunSystem.AutoGrabEnabled do
-        FindGunDrops()
-        if #GunSystem.ActiveGunDrops > 0 and LocalPlayer.Character then
-            local root = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-            if root then
-                local nearestGun = nil
-                local nearestDistance = math.huge
-                for _, gun in ipairs(GunSystem.ActiveGunDrops) do
-                    local distance = (root.Position - gun.Position).Magnitude
-                    if distance < nearestDistance then nearestGun = gun nearestDistance = distance end
-                end
-                if nearestGun then
-                    root.CFrame = nearestGun.CFrame
-                    task.wait(0.3)
-                    local prompt = nearestGun:FindFirstChildOfClass("ProximityPrompt")
-                    if prompt then fireproximityprompt(prompt) task.wait(1) end
+        -- Pick up a dropped gun as soon as it appears during a live round,
+        -- but never while dead, in the lobby, or after the bag is full.
+        if roundActive and not bagFull and IsLocalCharacterAlive() and not HasGun() then
+            FindGunDrops()
+            if #GunSystem.ActiveGunDrops > 0 and LocalPlayer.Character then
+                local root = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                if root then
+                    local returnCFrame = root.CFrame
+                    local nearestGun, nearestDistance
+                    nearestDistance = math.huge
+                    for _, gun in ipairs(GunSystem.ActiveGunDrops) do
+                        if gun and gun.Parent and gun:IsA("BasePart") then
+                            local distance = (root.Position - gun.Position).Magnitude
+                            if distance < nearestDistance then
+                                nearestGun, nearestDistance = gun, distance
+                            end
+                        end
+                    end
+                    if nearestGun and nearestGun.Parent then
+                        root.CFrame = nearestGun.CFrame
+                        task.wait(0.2)
+                        local prompt = nearestGun:FindFirstChildOfClass("ProximityPrompt")
+                        if prompt and not HasGun() and IsLocalCharacterAlive() then
+                            pcall(function() fireproximityprompt(prompt) end)
+                            task.wait(0.35)
+                        end
+                        -- Return to the exact farming position so collecting a
+                        -- gun does not strand the autofarm at the drop location.
+                        if not bagFull and roundActive and IsLocalCharacterAlive() then
+                            local currentRoot = GetHumanoidRootPart()
+                            if currentRoot then currentRoot.CFrame = returnCFrame end
+                        end
+                    end
                 end
             end
         end
         task.wait(GunSystem.GunDropCheckInterval)
     end
+    GunSystem.AutoGrabLoopRunning = false
 end
 
 local killAllEnabled = false
@@ -1196,32 +1259,50 @@ local function StopKillAll() killAllEnabled = false end
 
 local shotType = "Default"
 
+-- Keep the same TP shooting implementation as ShockyHub's Sheriff tab.
 local function ShootMurderer()
-    if not LocalPlayer.Character or LocalPlayer.Character.Humanoid.Health <= 0 then return end
-    local success, playerData = pcall(function()
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not character or not humanoid or humanoid.Health <= 0 then return false end
+
+    local ok, playerData = pcall(function()
         return ReplicatedStorage:FindFirstChild("GetPlayerData", true):InvokeServer()
     end)
-    if not success or not playerData then return end
-    local murderer = nil
+    if not ok or not playerData then return false end
+
+    local murderer
     for playerName, data in pairs(playerData) do
-        if data.Role == "Murderer" then murderer = Players:FindFirstChild(playerName) break end
-    end
-    if not murderer or not murderer.Character or not murderer.Character:FindFirstChild("Humanoid") or murderer.Character.Humanoid.Health <= 0 then return end
-    local gun = LocalPlayer.Character:FindFirstChild("Gun") or LocalPlayer.Backpack:FindFirstChild("Gun")
-    if shotType == "Default" and not gun then return end
-    if gun and not LocalPlayer.Character:FindFirstChild("Gun") then gun.Parent = LocalPlayer.Character end
-    if shotType == "Teleport" then
-        local murdererRoot = murderer.Character:FindFirstChild("HumanoidRootPart")
-        local myRoot = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-        if murdererRoot and myRoot then myRoot.CFrame = murdererRoot.CFrame * CFrame.new(0, 0, -4) end
-    end
-    gun = LocalPlayer.Character:FindFirstChild("Gun")
-    if gun and gun:FindFirstChild("KnifeLocal") then
-        local murdererRoot = murderer.Character:FindFirstChild("HumanoidRootPart")
-        if murdererRoot then
-            gun.KnifeLocal.CreateBeam.RemoteFunction:InvokeServer(unpack({[1] = 1, [2] = murdererRoot.Position, [3] = "AH2"}))
+        if data.Role == "Murderer" then
+            murderer = Players:FindFirstChild(playerName)
+            break
         end
     end
+    local murdererCharacter = murderer and murderer.Character
+    local murdererHumanoid = murdererCharacter and murdererCharacter:FindFirstChildOfClass("Humanoid")
+    local murdererRoot = murdererCharacter and murdererCharacter:FindFirstChild("HumanoidRootPart")
+    if not murderer or not murdererHumanoid or murdererHumanoid.Health <= 0 or not murdererRoot then
+        return false
+    end
+
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    local gun = character:FindFirstChild("Gun") or (backpack and backpack:FindFirstChild("Gun"))
+    if not gun then return false end
+    if gun.Parent ~= character then gun.Parent = character end
+
+    if shotType == "Teleport" then
+        local myRoot = character:FindFirstChild("HumanoidRootPart")
+        if not myRoot then return false end
+        myRoot.CFrame = murdererRoot.CFrame * CFrame.new(0, 0, -4)
+    end
+
+    local knifeLocal = gun:FindFirstChild("KnifeLocal")
+    local createBeam = knifeLocal and knifeLocal:FindFirstChild("CreateBeam")
+    local remote = createBeam and createBeam:FindFirstChild("RemoteFunction")
+    if not remote then return false end
+    local fired = pcall(function()
+        remote:InvokeServer(1, murdererRoot.Position, "AH2")
+    end)
+    return fired
 end
 
 -- ============================================================
@@ -1280,50 +1361,90 @@ AutoResetCharacter = function()
 end
 -- ============================================================
 
-local MainSection = Window
-
-local ESPTab = Window:Tab({ Title = "ESP", Icon = "eye" })
-ESPTab:Section({ Title = "Player ESP Settings", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-ESPTab:Toggle({
-    Flag = "HighlightESP", Title = "Highlight ESP", Desc = "Enable player highlighting (shows all by default)", Default = true,
-    Callback = function(value)
-        highlightEnabled = value
-        if value then espFilters = {"Esp All"} end
-        UpdateESP()
-    end,
-})
-ESPTab:Space()
-ESPTab:Dropdown({
-    Flag = "ESPOptions", Title = "Filter ESP", Desc = "Filter which players to highlight",
-    Values = {
-        {Title = "Esp All", Icon = "users"},
-        {Title = "Esp Sheriff", Icon = "shield"},
-        {Title = "Esp Murder", Icon = "knife"},
-        {Title = "Esp Sheriff / Murder", Icon = "target"},
-    },
-    Value = "Esp All",
-    Callback = function(selected)
-        espFilters = {selected.Title}
-        UpdateESP()
-    end,
-})
-ESPTab:Space()
-ESPTab:Toggle({
-    Flag = "LineESP", Title = "Line ESP (Tracers)", Desc = "Draw lines to players", Default = false,
-    Callback = function(value)
-        lineESPEnabled = value
-        if not value then
-            for _, line in pairs(lineESPObjects) do line:Remove() end
-            lineESPObjects = {}
-        end
-        UpdateESP()
-    end,
+local HomeTab = Window:Tab({ Title = "Home", Icon = "house" })
+local FarmTab = Window:Tab({ Title = "Farm", Icon = "coins" })
+local WebhookTab = Window:Tab({ Title = "Webhook", Icon = "webhook" })
+-- Home dashboard: compact overview inspired by the supplied reference.
+HomeTab:Section({ Title = "PLAYER OVERVIEW", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
+local avatarImageUrl = ""
+pcall(function()
+    avatarImageUrl = Players:GetUserThumbnailAsync(
+        LocalPlayer.UserId,
+        Enum.ThumbnailType.HeadShot,
+        Enum.ThumbnailSize.Size150x150
+    )
+end)
+HomeTab:Paragraph({
+    Title = LocalPlayer.DisplayName .. "  |  @" .. LocalPlayer.Name,
+    Desc = "SHOCKY AUTOFARM  •  SESSION DASHBOARD",
+    Image = avatarImageUrl,
 })
 
-local AutoFarmTab = Window:Tab({ Title = CreateGradientText("Auto Farm", Colors.Pumpkin, Colors.DarkOrange), Icon = "trending-up" })
-AutoFarmTab:Section({ Title = "Coin Collection", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
+HomeTab:Section({ Title = "ROUND STATUS", TextSize = 16, FontWeight = Enum.FontWeight.SemiBold })
+local sheriffRoleParagraph = HomeTab:Paragraph({
+    Title = "SHERIFF: searching...",
+    Desc = "Current sheriff",
+    Icon = "shield",
+})
+local murdererRoleParagraph = HomeTab:Paragraph({
+    Title = "MURDERER: searching...",
+    Desc = "Current murderer",
+    Icon = "skull",
+})
+local myRoleParagraph = HomeTab:Paragraph({
+    Title = "YOUR ROLE: " .. string.upper(GetPlayerRole(LocalPlayer) or "Unknown"),
+    Desc = "Your role in this round",
+    Icon = "user",
+})
 
-local coinCounterParagraph = AutoFarmTab:Paragraph({
+HomeTab:Section({ Title = "SESSION STATS", TextSize = 16, FontWeight = Enum.FontWeight.SemiBold })
+local runtimeParagraph = HomeTab:Paragraph({
+    Title = "RUNTIME: 00:00:00",
+    Desc = "Time since ShockyFarm was started",
+    Icon = "timer",
+})
+local homeStatsParagraph = HomeTab:Paragraph({
+    Title = "0 COINS FARMED       0 COINS / H",
+    Icon = "coins",
+    Desc = "Autofarm session statistics",
+})
+
+local function UpdateHomeDashboard()
+    local elapsed = math.max(tick() - coinRateStartTime, 1)
+    local coinsPerHour = math.floor((coinsForRate / elapsed) * 3600)
+    local murdererName = "Not found"
+    local sheriffName = "Not found"
+    for _, player in ipairs(Players:GetPlayers()) do
+        local role = GetPlayerRole(player)
+        if role == "Murderer" then murdererName = player.Name end
+        if role == "Sheriff" then sheriffName = player.Name end
+    end
+    local myRole = GetPlayerRole(LocalPlayer) or "Unknown"
+    pcall(function()
+        sheriffRoleParagraph:SetTitle("SHERIFF: " .. sheriffName)
+        murdererRoleParagraph:SetTitle("MURDERER: " .. murdererName)
+        myRoleParagraph:SetTitle("YOUR ROLE: " .. string.upper(myRole))
+        homeStatsParagraph:SetTitle(string.format("%d COINS FARMED       %d COINS / H", coinsCollected, coinsPerHour))
+        homeStatsParagraph:SetDesc("Coins collected this session  •  Live rate estimate")
+        local runtimeSeconds = math.max(0, math.floor(os.clock() - scriptStartTime))
+        local runtimeHours = math.floor(runtimeSeconds / 3600)
+        local runtimeMinutes = math.floor((runtimeSeconds % 3600) / 60)
+        local runtimeRemainder = runtimeSeconds % 60
+        runtimeParagraph:SetTitle(string.format("RUNTIME: %02d:%02d:%02d", runtimeHours, runtimeMinutes, runtimeRemainder))
+        runtimeParagraph:SetDesc("Time since you pressed Continue")
+    end)
+end
+
+task.spawn(function()
+    while true do
+        UpdateHomeDashboard()
+        task.wait(1)
+    end
+end)
+
+FarmTab:Section({ Title = "Coin Autofarm", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
+
+local coinCounterParagraph = FarmTab:Paragraph({
     Title = "Session Coin Counter",
     Desc = "Collected: 0 coins | Estimated: 0 coins/h",
 })
@@ -1340,6 +1461,7 @@ local function UpdateCoinCounter()
     pcall(function()
         coinCounterParagraph:SetDesc(description)
     end)
+    UpdateHomeDashboard()
 end
 
 task.spawn(function()
@@ -1349,10 +1471,41 @@ task.spawn(function()
     end
 end)
 
--- Send a compact Discord embed with session statistics. The webhook URL is
--- supplied locally by the user and is never printed to the console.
-local function SendCoinWebhookReport(isTest)
-    if not isTest and not webhookReportingEnabled then return end
+-- Webhook helpers: regular checkpoints may include stats; test and disconnect
+-- warnings intentionally stay short and never include session statistics.
+local function SendShortWebhookMessage(title, message)
+    if type(webhookUrl) ~= "string" or not webhookUrl:match("^https://") then
+        return false
+    end
+    if type(webhookRequest) ~= "function" then
+        return false
+    end
+    local payload = {
+        username = "Shocky Autofarm",
+        embeds = {{
+            title = title,
+            description = message,
+            color = 16753920,
+            footer = { text = "Shocky Autofarm • MM2" },
+        }}
+    }
+    local ok, response = pcall(function()
+        return webhookRequest({
+            Url = webhookUrl,
+            Method = "POST",
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = HttpService:JSONEncode(payload),
+        })
+    end)
+    if not ok then
+        warn("[Webhook] Message failed:", response)
+        return false
+    end
+    return true
+end
+
+local function SendCoinWebhookReport()
+    if not webhookReportingEnabled then return false end
     if type(webhookUrl) ~= "string" or not webhookUrl:match("^https://") then
         WindUI:Notify({ Title = "Webhook", Content = "Please enter a valid HTTPS Discord webhook URL.", Icon = "alert-triangle", Duration = 4 })
         return false
@@ -1368,28 +1521,32 @@ local function SendCoinWebhookReport(isTest)
     local runtimeSeconds = math.floor(elapsed % 60)
     local runtimeText = string.format("%dm %02ds", runtimeMinutes, runtimeSeconds)
     local checkpointText = tostring(webhookIntervalMinutes) .. " min checkpoint"
-    local statusText = coinAutofarmEnabled and "Still farming" or "Autofarm paused / stopped"
+    local statusText
+    if not roundActive then
+        statusText = "Waiting in lobby for the next round"
+    elseif coinAutofarmEnabled then
+        statusText = "Still farming"
+    else
+        statusText = "Autofarm paused"
+    end
     local payload = {
-        username = "ShockyHub",
+        username = "Shocky Autofarm",
         embeds = {{
-            author = { name = "ShockyHub • MM2" },
-            title = isTest and "🧪 Webhook test" or "⏱️ Farm checkpoint",
-            description = isTest
-                and "ShockyHub webhook connection is working."
-                or (statusText .. " — " .. checkpointText .. "."),
+            author = { name = "Shocky Autofarm • MM2" },
+            title = "Farm checkpoint",
+            description = statusText .. " — " .. checkpointText .. ".",
             color = 16753920,
             fields = {
-                { name = "👤 Player", value = tostring(LocalPlayer.Name), inline = false },
-                { name = "🪙 Coins", value = tostring(coinsCollected), inline = true },
-                { name = "📈 Coins / hour", value = tostring(coinsPerHour), inline = true },
-                { name = "🎮 Farm mode", value = GetFarmModeName(), inline = true },
-                { name = "⏳ Runtime", value = runtimeText, inline = true },
+                { name = "Player", value = tostring(LocalPlayer.Name), inline = false },
+                { name = "Coins", value = tostring(coinsCollected), inline = true },
+                { name = "Coins / hour", value = tostring(coinsPerHour), inline = true },
+                { name = "Farm mode", value = GetFarmModeName(), inline = true },
+                { name = "Runtime", value = runtimeText, inline = true },
             },
-            footer = { text = "ShockyHub • MM2 • " .. checkpointText },
+            footer = { text = "Shocky Autofarm • MM2 • " .. checkpointText },
             timestamp = DateTime.now():ToIsoDate(),
         }}
     }
-
     local ok, response = pcall(function()
         return webhookRequest({
             Url = webhookUrl,
@@ -1414,7 +1571,7 @@ local function SendWebhookTest()
         WindUI:Notify({ Title = "Webhook", Content = "Your executor does not expose an HTTP request function.", Icon = "x-circle", Duration = 5 })
         return
     end
-    if SendCoinWebhookReport(true) then
+    if SendShortWebhookMessage("Webhook test", "Shocky Autofarm webhook is working.") then
         WindUI:Notify({ Title = "Webhook", Content = "Test message sent to Discord!", Icon = "check-circle", Duration = 4 })
     else
         WindUI:Notify({ Title = "Webhook", Content = "Test message failed. Check the URL and executor output.", Icon = "x-circle", Duration = 5 })
@@ -1424,30 +1581,46 @@ end
 task.spawn(function()
     while true do
         task.wait(1)
-        if webhookReportingEnabled and tick() - webhookLastReport >= webhookIntervalMinutes * 60 then
-            webhookLastReport = tick()
-            SendCoinWebhookReport()
+        if webhookReportingEnabled then
+            -- Do not call an idle lobby state "Farm stopped". Warn once after
+            -- ten minutes without a newly collected coin; resume monitoring
+            -- after the next positive coin increase.
+            if coinAutofarmRequested and tick() - lastCoinCollectedAt >= 600 and not disconnectWarningSent then
+                disconnectWarningSent = true
+                SendShortWebhookMessage("Disconnect warning", "No new coins for 10 minutes. You may be disconnected or the farm may be stuck.")
+            end
+            if tick() - webhookLastReport >= webhookIntervalMinutes * 60 then
+                webhookLastReport = tick()
+                SendCoinWebhookReport()
+            end
         end
     end
 end)
 
-AutoFarmTab:Toggle({
+FarmTab:Toggle({
     Flag = "CoinAutofarm", Title = "Coin Autofarm", Desc = "Automatically collect coins from the map", Default = false,
     Callback = function(value)
         coinAutofarmRequested = value
         coinAutofarmEnabled = value
         SetAntiAfkForAutofarm(value)
+        pcall(function()
+            if FarmTab.SetIcon then
+                FarmTab:SetIcon(value and "coins" or "coins")
+            end
+        end)
         if value then
             collectedItems = {}
-            WindUI:Notify({ Title = "Coin Autofarm", Content = "Coin farming started!", Icon = "dollar-sign", Duration = 3 })
+            lastCoinCollectedAt = tick()
+            disconnectWarningSent = false
+            WindUI:Notify({ Title = "Coin Autofarm", Content = "Coin farming started!", Icon = "coins", Duration = 3 })
         else
-            WindUI:Notify({ Title = "Coin Autofarm", Content = "Coin farming stopped", Icon = "x-circle", Duration = 3 })
+            WindUI:Notify({ Title = "Coin Autofarm", Content = "Coin farming stopped", Icon = "coins", Duration = 3 })
         end
     end,
 })
-AutoFarmTab:Space()
-AutoFarmTab:Dropdown({
-    Flag = "FarmingMode", Title = "Farming Mode", Desc = "Safe TP returns to your fixed lobby position after each coin",
+FarmTab:Space()
+FarmTab:Dropdown({
+    Flag = "FarmingMode", Title = "Farming Mode", Desc = "Underground: flies below each coin, briefly passes through it, then returns below.\nNormal: flies upright directly to each coin.\nLay: stays low and clips into coins without rising.\nSafe TP: teleports from the lobby to each coin, waits, then returns to the lobby.",
     Values = {
         { Title = "Underground", Icon = "arrow-down" },
         { Title = "Normal", Icon = "user" },
@@ -1470,38 +1643,74 @@ AutoFarmTab:Dropdown({
         WindUI:Notify({ Title = "Farming Mode", Content = "Mode set to " .. farmingMode, Icon = "settings", Duration = 2 })
     end,
 })
-AutoFarmTab:Space()
-AutoFarmTab:Toggle({
-    Flag = "AutoEndRound", Title = "Auto Reset Character", Desc = "Automatically reset character when bag is full", Default = false,
+FarmTab:Space()
+FarmTab:Toggle({
+    Flag = "AutoRespawn", Title = "Auto Respawn",
+    Desc = "At bag full, reset your character regardless of role.", Default = false,
     Callback = function(value)
-        autoEndRoundEnabled = value
-        if value then
-            WindUI:Notify({ Title = "Auto Reset Character", Content = "Will reset character at " .. maxCandyCapacity .. " candy", Icon = "refresh-cw", Duration = 3 })
-        else
-            WindUI:Notify({ Title = "Auto Reset Character", Content = "Auto reset character disabled", Icon = "x-circle", Duration = 3 })
-        end
+        autoRespawnEnabled = value
+        WindUI:Notify({ Title = "Auto Respawn", Content = value and "Enabled. Resets at bag full for every role." or "Disabled.", Icon = "refresh-cw", Duration = 3 })
     end,
 })
-AutoFarmTab:Space()
-AutoFarmTab:Slider({
+FarmTab:Toggle({
+    Flag = "LobbyAfterRound", Title = "Lobby After Round",
+    Desc = "After every round, teleport to the lobby and do nothing. No reset, gun pickup, or shooting.", Default = false,
+    Callback = function(value)
+        lobbyAfterRoundEnabled = value
+        WindUI:Notify({ Title = "Lobby After Round", Content = value and "Enabled. Returns to the lobby after each round." or "Disabled.", Icon = "home", Duration = 3 })
+    end,
+})
+FarmTab:Space()
+local renderingDisabled = false
+FarmTab:Toggle({
+    Flag = "Disable3DRendering", Title = "Disable 3D Rendering",
+    Desc = "Turns 3D rendering off to reduce graphics load; turn it off again to restore rendering.", Default = false,
+    Callback = function(value)
+        renderingDisabled = value
+        local ok, err = pcall(function()
+            RunService:Set3dRenderingEnabled(not renderingDisabled)
+        end)
+        if not ok then
+            renderingDisabled = false
+            warn("[Rendering] Could not change 3D rendering:", err)
+            WindUI:Notify({ Title = "3D Rendering", Content = "Could not change rendering on this executor.", Icon = "alert-triangle", Duration = 4 })
+            return
+        end
+        WindUI:Notify({
+            Title = "3D Rendering",
+            Content = renderingDisabled and "3D rendering disabled." or "3D rendering enabled again.",
+            Icon = renderingDisabled and "eye-off" or "eye", Duration = 3
+        })
+    end,
+})
+FarmTab:Space()
+FarmTab:Slider({
     Flag = "FlySpeed", Title = "Autofarm Speed", Desc = "Adjust collection speed", Step = 1,
     Value = { Min = 5, Max = 50, Default = 25 },
     Callback = function(value) autofarmSpeed = value end,
 })
-AutoFarmTab:Space()
-AutoFarmTab:Section({ Title = "Webhook Reporting", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-AutoFarmTab:Input({
+FarmTab:Space()
+FarmTab:Button({
+    Title = "Reset Counter", Icon = "refresh-cw", Justify = "Center",
+    Callback = function()
+        coinsCollected = 0
+        collectedItems = {}
+        candyCollected = 0
+        UpdateCoinCounter()
+        WindUI:Notify({ Title = "Counter Reset", Content = "Collection counter reset!", Icon = "check-circle", Duration = 3 })
+    end,
+})
+
+WebhookTab:Section({ Title = "Discord Webhook", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
+WebhookTab:Input({
     Flag = "CoinWebhookURL", Title = "Discord Webhook URL", Desc = "Paste your Discord webhook URL (keep it private)",
     Placeholder = "https://discord.com/api/webhooks/...",
     Callback = function(value) webhookUrl = tostring(value or "") end,
 })
-AutoFarmTab:Space()
-AutoFarmTab:Button({
-    Title = "Test Webhook", Icon = "send", Justify = "Center",
-    Callback = function() SendWebhookTest() end,
-})
-AutoFarmTab:Space()
-AutoFarmTab:Toggle({
+WebhookTab:Space()
+WebhookTab:Button({ Title = "Test Webhook", Icon = "send", Justify = "Center", Callback = function() SendWebhookTest() end })
+WebhookTab:Space()
+WebhookTab:Toggle({
     Flag = "CoinWebhookReporting", Title = "Enable Webhook Reports", Desc = "Send coin statistics automatically", Default = false,
     Callback = function(value)
         if value and (webhookUrl == "" or not webhookUrl:match("^https://")) then
@@ -1514,438 +1723,13 @@ AutoFarmTab:Toggle({
         WindUI:Notify({ Title = "Webhook", Content = value and ("Reports enabled; first report in " .. webhookIntervalMinutes .. " min.") or "Reports disabled.", Icon = value and "check-circle" or "x-circle", Duration = 3 })
     end,
 })
-AutoFarmTab:Space()
-AutoFarmTab:Slider({
+WebhookTab:Space()
+WebhookTab:Slider({
     Flag = "CoinWebhookInterval", Title = "Report Interval (Minutes)", Desc = "Send a report every 1–60 minutes", Step = 1,
     Value = { Min = 1, Max = 60, Default = 5 },
-    Callback = function(value)
-        webhookIntervalMinutes = math.clamp(math.floor(tonumber(value) or 5), 1, 60)
-        webhookLastReport = tick()
-    end,
-})
-AutoFarmTab:Space()
-AutoFarmTab:Section({ Title = "⚠️ Recommended: 25, higher will probably get you kicked", TextSize = 14, TextTransparency = 0.3, FontWeight = Enum.FontWeight.Medium })
-AutoFarmTab:Space()
-AutoFarmTab:Button({
-    Title = "Reset Counter", Icon = "refresh-cw", Justify = "Center",
-    Callback = function()
-        coinsCollected = 0
-        collectedItems = {}
-        candyCollected = 0
-        UpdateCoinCounter()
-        WindUI:Notify({ Title = "Counter Reset", Content = "Collection counter reset!", Icon = "check-circle", Duration = 3 })
-    end,
-})
-local CharacterTab = Window:Tab({ Title = "Character", Icon = "user" })
-CharacterTab:Section({ Title = "Movement Settings", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-CharacterTab:Slider({
-    Flag = "WalkSpeed", Title = "Walk Speed", Desc = "Adjust your walking speed", Step = 1,
-    Value = { Min = 0, Max = 200, Default = 16 },
-    Callback = function(value)
-        CharacterStats.WalkSpeed.Value = value
-        ApplyCharacterStats()
-    end,
-})
-CharacterTab:Space()
-CharacterTab:Toggle({
-    Flag = "BlockWalkSpeed", Title = "Lock Walk Speed", Desc = "Prevent walkspeed changes", Default = false,
-    Callback = function(value) CharacterStats.WalkSpeed.Locked = value end,
-})
-CharacterTab:Space()
-CharacterTab:Slider({
-    Flag = "JumpPower", Title = "Jump Power", Desc = "Adjust your jump height", Step = 1,
-    Value = { Min = 0, Max = 200, Default = 50 },
-    Callback = function(value)
-        CharacterStats.JumpPower.Value = value
-        ApplyCharacterStats()
-    end,
-})
-CharacterTab:Space()
-CharacterTab:Toggle({
-    Flag = "BlockJumpPower", Title = "Lock Jump Power", Desc = "Prevent jump power changes", Default = false,
-    Callback = function(value) CharacterStats.JumpPower.Locked = value end,
-})
-CharacterTab:Space()
-CharacterTab:Button({
-    Title = "Reset to Default", Icon = "rotate-ccw", Color = Colors.Orange, Justify = "Center",
-    Callback = function()
-        CharacterStats.WalkSpeed.Value = 16
-        CharacterStats.JumpPower.Value = 50
-        ApplyCharacterStats()
-        WindUI:Notify({ Title = "Character Reset", Content = "Settings reset to default!", Icon = "check-circle", Duration = 3 })
-    end,
+    Callback = function(value) webhookIntervalMinutes = math.clamp(math.floor(tonumber(value) or 5), 1, 60); webhookLastReport = tick() end,
 })
 
-local TeleportTab = Window:Tab({ Title = "Teleport", Icon = "move" })
-TeleportTab:Section({ Title = "Player Teleportation", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-local selectedPlayer = nil
-local playerDropdown = nil
-local function GetPlayerList()
-    local playerList = {}
-    for _, player in pairs(Players:GetPlayers()) do
-        if player ~= LocalPlayer then table.insert(playerList, { Title = player.Name, Icon = "user" }) end
-    end
-    return playerList
-end
-playerDropdown = TeleportTab:Dropdown({
-    Flag = "TeleportPlayer", Title = "Select Player", Desc = "Choose a player to teleport to",
-    Values = GetPlayerList(),
-    Callback = function(selected) selectedPlayer = Players:FindFirstChild(selected.Title) end,
-})
-TeleportTab:Space()
-TeleportTab:Button({
-    Title = "Teleport to Player", Icon = "zap", Color = Colors.Purple, Justify = "Center",
-    Callback = function()
-        if selectedPlayer and selectedPlayer.Character then
-            local targetRoot = selectedPlayer.Character:FindFirstChild("HumanoidRootPart")
-            local myRoot = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-            if targetRoot and myRoot then
-                myRoot.CFrame = targetRoot.CFrame
-                WindUI:Notify({ Title = "Teleport Success", Content = "Teleported to " .. selectedPlayer.Name, Icon = "check-circle", Duration = 3 })
-            end
-        else
-            WindUI:Notify({ Title = "Teleport Error", Content = "Target not found!", Icon = "x-circle", Duration = 3 })
-        end
-    end,
-})
-TeleportTab:Space()
-TeleportTab:Button({
-    Title = "Refresh Player List", Icon = "refresh-cw", Justify = "Center",
-    Callback = function()
-        playerDropdown:Refresh(GetPlayerList())
-        WindUI:Notify({ Title = "Players Updated", Content = "Player list refreshed!", Icon = "check-circle", Duration = 2 })
-    end,
-})
-TeleportTab:Space({Columns = 2})
-TeleportTab:Section({ Title = "Role Teleportation", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-TeleportTab:Button({
-    Title = "Teleport to Murderer", Icon = "knife", Color = Colors.Blood, Justify = "Center",
-    Callback = function()
-        local murderer = nil
-        for _, player in ipairs(Players:GetPlayers()) do
-            if player ~= LocalPlayer and player.Character then
-                if player.Character:FindFirstChild("Knife") then murderer = player break
-                else
-                    local backpack = player:FindFirstChild("Backpack")
-                    if backpack and backpack:FindFirstChild("Knife") then murderer = player break end
-                end
-            end
-        end
-        if murderer and murderer.Character then
-            local targetRoot = murderer.Character:FindFirstChild("HumanoidRootPart")
-            local myRoot = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-            if targetRoot and myRoot then
-                myRoot.CFrame = targetRoot.CFrame
-                WindUI:Notify({ Title = "Teleport Success", Content = "Teleported to murderer: " .. murderer.Name, Icon = "check-circle", Duration = 3 })
-            end
-        else
-            WindUI:Notify({ Title = "Teleport Error", Content = "No murderer found!", Icon = "x-circle", Duration = 3 })
-        end
-    end,
-})
-TeleportTab:Space()
-TeleportTab:Button({
-    Title = "Teleport to Sheriff", Icon = "shield", Color = Colors.Toxic, Justify = "Center",
-    Callback = function()
-        local sheriff = nil
-        for _, player in ipairs(Players:GetPlayers()) do
-            if player ~= LocalPlayer and player.Character then
-                if player.Character:FindFirstChild("Gun") then sheriff = player break
-                else
-                    local backpack = player:FindFirstChild("Backpack")
-                    if backpack and backpack:FindFirstChild("Gun") then sheriff = player break end
-                end
-            end
-        end
-        if sheriff and sheriff.Character then
-            local targetRoot = sheriff.Character:FindFirstChild("HumanoidRootPart")
-            local myRoot = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-            if targetRoot and myRoot then
-                myRoot.CFrame = targetRoot.CFrame
-                WindUI:Notify({ Title = "Teleport Success", Content = "Teleported to sheriff: " .. sheriff.Name, Icon = "check-circle", Duration = 3 })
-            end
-        else
-            WindUI:Notify({ Title = "Teleport Error", Content = "No sheriff found!", Icon = "x-circle", Duration = 3 })
-        end
-    end,
-})
-
-local WeaponSpawnerTab = Window:Tab({ Title = "Weapon Spawner", Icon = "sword" })
-WeaponSpawnerTab:Section({ Title = "Spawn Weapons", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-local weaponNameInput = ""
-WeaponSpawnerTab:Input({
-    Flag = "WeaponName", Title = "Weapon Name", Desc = "Enter the name of the weapon", Placeholder = "e.g., CandyBlade, Raygun",
-    Callback = function(value) weaponNameInput = value end,
-})
-WeaponSpawnerTab:Space()
-WeaponSpawnerTab:Button({
-    Title = "Spawn Weapon", Icon = "sparkles", Color = Colors.Orange, Justify = "Center",
-    Callback = function()
-        if weaponNameInput ~= "" then SpawnWeapon(weaponNameInput)
-        else WindUI:Notify({ Title = "Error", Content = "Please enter a weapon name!", Icon = "x-circle", Duration = 3 }) end
-    end,
-})
-WeaponSpawnerTab:Space({Columns = 2})
-WeaponSpawnerTab:Section({ Title = "Quick Spawn Godlies", TextSize = 16, FontWeight = Enum.FontWeight.SemiBold })
-WeaponSpawnerTab:Button({ Title = "Spawn Raygun (Battlepass)", Icon = "zap", Color = Colors.Toxic, Callback = function() SpawnWeapon("Raygun") end })
-WeaponSpawnerTab:Space()
-WeaponSpawnerTab:Button({ Title = "Spawn XenoKnife", Icon = "knife", Color = Colors.Blood, Callback = function() SpawnWeapon("XenoKnife") end })
-WeaponSpawnerTab:Space()
-WeaponSpawnerTab:Button({ Title = "Spawn XenoGun", Icon = "crosshair", Color = Colors.DarkPurple, Callback = function() SpawnWeapon("XenoGun") end })
-
-local WeaponDupeTab = Window:Tab({ Title = "Weapon Dupe", Icon = "copy" })
-WeaponDupeTab:Section({ Title = "Single Weapon Duplication", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-WeaponDupeTab:Input({
-    Flag = "DupeWeaponName", Title = "Weapon Name", Desc = "Enter weapon to duplicate", Placeholder = "e.g., Lightbringer",
-    Callback = function(value) selectedWeaponName = value end,
-})
-WeaponDupeTab:Space()
-WeaponDupeTab:Input({
-    Flag = "DupeAmount", Title = "Dupe Amount", Desc = "How many times to duplicate", Placeholder = "e.g., 5", Value = "1",
-    Callback = function(value) dupeAmount = tonumber(value) or 1 end,
-})
-WeaponDupeTab:Space()
-WeaponDupeTab:Button({
-    Title = "Start Duplication", Icon = "layers", Color = Colors.DarkOrange, Justify = "Center",
-    Callback = function()
-        if selectedWeaponName == "" then
-            WindUI:Notify({ Title = "Weapon Dupe Error", Content = "Please enter a weapon name!", Icon = "x-circle", Duration = 5 })
-            return
-        end
-        WindUI:Notify({ Title = "Weapon Dupe", Content = "Duplicating " .. selectedWeaponName .. " " .. dupeAmount .. " times...", Icon = "loader", Duration = 3 })
-        for i = 1, dupeAmount do DuplicateWeapon() end
-        WindUI:Notify({ Title = "Dupe Complete", Content = "Successfully duplicated " .. selectedWeaponName .. "!", Icon = "check-circle", Duration = 5 })
-    end,
-})
-WeaponDupeTab:Space({Columns = 3})
-WeaponDupeTab:Section({ Title = "Inventory Duplication", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-WeaponDupeTab:Button({
-    Title = "Dupe Entire Inventory", Icon = "package", Color = Colors.Witch, Justify = "Center",
-    Callback = function()
-        WindUI:Notify({ Title = "Inventory Dupe", Content = "Duplicating entire inventory...", Icon = "loader", Duration = 3 })
-        DuplicateInventory()
-        WindUI:Notify({ Title = "Inventory Dupe Complete", Content = "Successfully duplicated inventory!", Icon = "check-circle", Duration = 5 })
-    end,
-})
-
-local WeaponReplacerTab = Window:Tab({ Title = "Weapons Replacer", Icon = "eye-off" })
-WeaponReplacerTab:Section({ Title = "Change Weapon Appearance", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-WeaponReplacerTab:Input({
-    Flag = "FromWeapon", Title = "Weapon to Replace", Desc = "Current weapon you have", Placeholder = "e.g., Blossom",
-    Callback = function(value) fromWeapon = value end,
-})
-WeaponReplacerTab:Space()
-WeaponReplacerTab:Input({
-    Flag = "ToWeapon", Title = "Weapon to Receive", Desc = "Weapon appearance you want", Placeholder = "e.g., Chroma",
-    Callback = function(value) toWeapon = value end,
-})
-WeaponReplacerTab:Space()
-WeaponReplacerTab:Button({
-    Title = "Change Visual", Icon = "wand-2", Color = Colors.Purple, Justify = "Center",
-    Callback = function()
-        if fromWeapon == "" or toWeapon == "" then
-            WindUI:Notify({ Title = "Visual Weapons Error", Content = "Please enter both weapon names!", Icon = "x-circle", Duration = 5 })
-            return
-        end
-        if not pcall(function()
-            local ItemDatabase = require(ReplicatedStorage.Database.Sync.Item)
-            local fromWeapons = {}
-            local toWeapons = {}
-            for itemName, _ in pairs(ItemDatabase) do
-                if WeaponNameMatches(itemName, fromWeapon) then table.insert(fromWeapons, itemName) end
-                if WeaponNameMatches(itemName, toWeapon) then table.insert(toWeapons, itemName) end
-            end
-            if #fromWeapons > 0 and #toWeapons > 0 then
-                for _, from in ipairs(fromWeapons) do
-                    for _, to in ipairs(toWeapons) do
-                        ItemDatabase[from] = {}
-                        for key, value in pairs(ItemDatabase[to]) do ItemDatabase[from][key] = value end
-                        ReplicatedStorage.Remotes.Inventory.Equip:FireServer(to)
-                    end
-                end
-                WindUI:Notify({ Title = "Visual Success", Content = "Weapon visual changed!", Icon = "check-circle", Duration = 5 })
-            else
-                WindUI:Notify({ Title = "Visual Error", Content = "Weapon not found!", Icon = "x-circle", Duration = 5 })
-            end
-        end) then
-            WindUI:Notify({ Title = "Visual Error", Content = "Failed to change visual!", Icon = "x-circle", Duration = 5 })
-        end
-    end,
-})
-
-local TradeScamTab = Window:Tab({ Title = "Trade Scam", Icon = "shield-alert" })
-TradeScamTab:Section({ Title = "Visual Trade Protection", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-local visualTradeEnabled = false
-TradeScamTab:Toggle({
-    Flag = "VisualTrade", Title = "Enable Visual Trade", Desc = "Make items in trade appear visual only", Default = false,
-    Callback = function(value)
-        visualTradeEnabled = value
-        WindUI:Notify({ Title = "Visual Trade", Content = value and "Visual Trade Enabled!" or "Visual Trade Disabled!", Icon = value and "shield-check" or "shield-off", Duration = 3 })
-    end,
-})
-TradeScamTab:Space()
-TradeScamTab:Button({
-    Title = "Activate Visual Trade", Icon = "alert-triangle", Color = Colors.Blood, Justify = "Center",
-    Callback = function()
-        if not visualTradeEnabled then
-            WindUI:Notify({ Title = "Error", Content = "Enable Visual Trade first!", Icon = "x-circle", Duration = 5 })
-            return
-        end
-        ActivateTradeScam()
-    end,
-})
-
-local InnocentTab = Window:Tab({ Title = CreateGradientText("Innocent", Colors.Innocent, Colors.Innocent), Icon = "user-check" })
-InnocentTab:Section({ Title = "Gun System", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-InnocentTab:Toggle({
-    Flag = "AutoGrabGun", Title = "Auto Grab Gun", Desc = "Automatically collect dropped gun", Default = false,
-    Callback = function(value)
-        GunSystem.AutoGrabEnabled = value
-        if value then
-            coroutine.wrap(AutoGrabGunLoop)()
-            WindUI:Notify({ Title = "Auto Grab Gun", Content = "Auto grab enabled!", Icon = "check-circle", Duration = 3 })
-        else
-            WindUI:Notify({ Title = "Auto Grab Gun", Content = "Auto grab disabled", Icon = "x-circle", Duration = 3 })
-        end
-    end,
-})
-InnocentTab:Space()
-InnocentTab:Button({ Title = "Grab Gun Manually", Icon = "hand", Color = Colors.Toxic, Justify = "Center", Callback = function() GrabGun() end })
-InnocentTab:Space()
-InnocentTab:Toggle({
-    Flag = "NotifyGunDrop", Title = "Notify Gun Drop", Desc = "Get notified when gun drops", Default = true,
-    Callback = function(value) GunSystem.NotifyGunDrop = value end,
-})
-
-local MurdererTab = Window:Tab({ Title = CreateGradientText("Murder", Colors.Blood, Colors.Murder), Icon = "skull" })
-MurdererTab:Section({ Title = "Kill Functions", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-MurdererTab:Toggle({
-    Flag = "KillAll", Title = "Kill All Players", Desc = "Automatically attack nearby targets", Default = false,
-    Callback = function(value)
-        if value then
-            StartKillAll()
-            WindUI:Notify({ Title = "Kill All", Content = "Attack sequence started!", Icon = "skull", Duration = 2 })
-        else
-            StopKillAll()
-            WindUI:Notify({ Title = "Kill All", Content = "Attack stopped", Icon = "x-circle", Duration = 2 })
-        end
-    end,
-})
-MurdererTab:Space()
-MurdererTab:Slider({
-    Flag = "AttackDelay", Title = "Attack Delay", Desc = "Time between attacks", Step = 0.1,
-    Value = { Min = 0.1, Max = 2, Default = 0.5 },
-    Callback = function(value) attackDelay = value end,
-})
-MurdererTab:Space()
-MurdererTab:Button({
-    Title = "Equip Knife", Icon = "knife", Color = Colors.Blood, Justify = "Center",
-    Callback = function()
-        if HasKnife() then WindUI:Notify({ Title = "Knife Equipped", Content = "Knife is ready!", Icon = "check-circle", Duration = 2 })
-        else WindUI:Notify({ Title = "Error", Content = "No knife found!", Icon = "x-circle", Duration = 2 }) end
-    end,
-})
-
-local SheriffTab = Window:Tab({ Title = CreateGradientText("Sherrif", Colors.Sheriff, Colors.Sheriff), Icon = "shield" })
-SheriffTab:Section({ Title = "Shooting Functions", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-SheriffTab:Dropdown({
-    Flag = "ShotType", Title = "Shot Type", Desc = "Choose shooting method",
-    Values = { {Title = "Default", Icon = "target"}, {Title = "Teleport", Icon = "zap"} },
-    Value = "Default",
-    Callback = function(selected)
-        shotType = selected.Title
-        WindUI:Notify({ Title = "Shot Type", Content = "Set to: " .. selected.Title, Icon = "check-circle", Duration = 2 })
-    end,
-})
-SheriffTab:Space()
-SheriffTab:Toggle({
-    Title = "Shoot Murderer", Icon = "crosshair", Color = Colors.Toxic, Justify = "Center",
-    Callback = function(value)
-        local coreGui = CoreGui
-        if value and not coreGui:FindFirstChild("GunW") then
-            local screenGui = Instance.new("ScreenGui", coreGui)
-            screenGui.Name = "GunW"
-            local button = Instance.new("TextButton", screenGui)
-            button.Draggable = true
-            button.Size = UDim2.new(0, 200, 0, 100)
-            button.Position = UDim2.new(0.5, -100, 0.5, 0)
-            button.TextStrokeTransparency = 0
-            button.BackgroundTransparency = 0.2
-            button.BackgroundColor3 = Color3.fromRGB(44, 44, 45)
-            button.BorderColor3 = Color3.new(1, 1, 1)
-            button.Text = "Shoot Murder"
-            button.TextColor3 = Color3.new(1, 1, 1)
-            button.TextSize = 20
-            button.Visible = true
-            button.AnchorPoint = Vector2.new(0.5, 0.5)
-            button.Active = true
-            button.TextWrapped = true
-            local corner = Instance.new("UICorner", button)
-            local stroke = Instance.new("UIStroke", button)
-            stroke.Color = Color3.new(0, 0, 0)
-            stroke.Thickness = 4
-            stroke.Transparency = 0.4
-            button.MouseButton1Click:Connect(function()
-                if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Gun") then
-                    pcall(function()
-                        LocalPlayer.Character.Gun.KnifeLocal.CreateBeam.RemoteFunction:InvokeServer(1, getMurdererTarget(), "AH2")
-                    end)
-                end
-            end)
-        elseif coreGui:FindFirstChild("GunW") then
-            coreGui:FindFirstChild("GunW"):Destroy()
-        end
-    end,
-})
-
-local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
-SettingsTab:Section({ Title = "GUI Settings", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-SettingsTab:Keybind({
-    Flag = "GUIKeybind", Title = "GUI Toggle Key", Desc = "Press to open/close GUI", Value = "G",
-    Callback = function(key)
-        Window:SetToggleKey(Enum.KeyCode[key])
-        WindUI:Notify({ Title = "Keybind Set", Content = "GUI toggle key: " .. key, Icon = "keyboard", Duration = 3 })
-    end,
-})
-SettingsTab:Space({Columns = 2})
-SettingsTab:Section({ Title = "Config Management", TextSize = 18, FontWeight = Enum.FontWeight.SemiBold })
-local configName = "default"
-local ConfigManager = Window.ConfigManager
-local configInput = SettingsTab:Input({
-    Flag = "ConfigName", Title = "Config Name", Desc = "Name for your configuration", Icon = "file", Value = configName,
-    Callback = function(value) configName = value end,
-})
-SettingsTab:Space()
-local allConfigs = ConfigManager:AllConfigs()
-SettingsTab:Dropdown({
-    Flag = "ConfigSelect", Title = "Load Config", Desc = "Select existing configuration",
-    Values = allConfigs,
-    Value = table.find(allConfigs, configName) and configName or nil,
-    Callback = function(selected)
-        configName = selected
-        configInput:Set(selected)
-    end,
-})
-SettingsTab:Space()
-SettingsTab:Button({
-    Title = "Save Config", Icon = "save", Color = Colors.Toxic, Justify = "Center",
-    Callback = function()
-        Window.CurrentConfig = ConfigManager:CreateConfig(configName)
-        if Window.CurrentConfig:Save() then
-            WindUI:Notify({ Title = "Config Saved", Content = "Saved as '" .. configName .. "'", Icon = "check", Duration = 3 })
-        end
-    end,
-})
-SettingsTab:Space()
-SettingsTab:Button({
-    Title = "Load Config", Icon = "upload", Color = Colors.Purple, Justify = "Center",
-    Callback = function()
-        Window.CurrentConfig = ConfigManager:CreateConfig(configName)
-        if Window.CurrentConfig:Load() then
-            WindUI:Notify({ Title = "Config Loaded", Content = "Loaded '" .. configName .. "'", Icon = "refresh-cw", Duration = 3 })
-        end
-    end,
-})
 
 -- Apply white text once after all tabs and controls exist; avoids repeatedly scanning CoreGui.
 task.defer(function()
