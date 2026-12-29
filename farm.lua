@@ -1966,7 +1966,7 @@ end)
 task.spawn(function()
     local ok, err = pcall(function()
 game.StarterGui:SetCore("SendNotification", {
-    Title = "shockyhub loaded";
+    Title = "shockyfarm loaded";
     Text = "by shockyexploits on youtube";
 
 })
